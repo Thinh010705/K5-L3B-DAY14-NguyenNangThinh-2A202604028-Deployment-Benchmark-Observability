@@ -72,7 +72,7 @@ Client ──▶ Nginx (:80 / :443, rate limit + reverse proxy)
 ## Part 3 — Cloud Deployment
 
 ### Exercise 3.1 / 3.2 — Deploy Agent Part 6 (`06-lab-complete/`)
-- **Public URL:** `<ĐIỀN_URL_SAU_KHI_DEPLOY>` (xem chi tiết tại `DEPLOYMENT.md` và ảnh trong `screenshots/`).
+- **Public URL:** https://k5-l3b-day14-nguyennangthinh-2a202604028.onrender.com (xem chi tiết tại `DEPLOYMENT.md` và ảnh trong `screenshots/`).
 - **So sánh `railway.toml` và `render.yaml`:**
   - `railway.toml`: dùng định dạng TOML ngắn gọn (`[build] builder = "DOCKERFILE"`, `[deploy] healthcheckPath = "/health"`), biến môi trường và secret (`AGENT_API_KEY`, `REDIS_URL`) cấu hình trực tiếp trên Railway Dashboard hoặc CLI (`railway variables set`), Railway tự inject `PORT`.
   - `render.yaml`: dùng Render Blueprint YAML khai báo đầy đủ service (`type: web`, `runtime: docker`, `healthCheckPath: /health`) cùng danh sách `envVars`; các secret bắt buộc dùng `sync: false` hoặc `generateValue: true` để không lộ giá trị thật trong Git.

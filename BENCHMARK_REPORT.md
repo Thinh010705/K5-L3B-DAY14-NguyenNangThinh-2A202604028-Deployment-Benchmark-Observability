@@ -75,37 +75,40 @@ Agent `v2` (có RAG retrieval) tốn thêm ~20 ms retrieval và gần gấp đô
 
 ### 4.1 Screenshot
 
-- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
-- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
-- [ ] Một trace lỗi trong Jaeger (có event `exception`)
-- [ ] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
+- [x] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
+- [x] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
+- [x] Một trace lỗi trong Jaeger (có event `exception`)
+- [x] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
 
 ### 4.2 Thí nghiệm "phá hệ thống"
 
 | # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
 |---|---|---|---|---|
-| A | `MOCK_ERROR_RATE=0.2` | | | |
-| B | `MOCK_SLOW_RATE=0.3` | | | |
-| C | `LLM_MODEL=mock-llm-large` | | | |
-| D | `docker pause` 1 instance | | | |
-| E | `AGENT_VERSION=v1` | | | |
+| A | `MOCK_ERROR_RATE=0.2` | `AgentHighErrorRate` | ~111s (`for: 1m`) | Error Rate (5xx) & Request Status |
+| B | `MOCK_SLOW_RATE=0.3` | *(dự kiến `AgentHighLatencyP95`)* | *(chưa chạy riêng — `for: 2m`)* | Latency p50 / p95 / p99 |
+| C | `LLM_MODEL=mock-llm-large` | `LLMCostBurnRateHigh` *(đã thấy firing lúc burst)* | ~21s khi tải cao (`for: 2m` ổn định) | LLM Cost ($/h) & Token Rate |
+| D | `docker pause` 1 instance | `AgentInstanceDown` | ~31s (`for: 30s`) | Up Instances / Requests per Instance |
+| E | `AGENT_VERSION=v1` | *(không có alert nào firing)* | N/A | Không có (cần Eval / Quality Gate) |
 
 **Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
 
-...
+Chạy **automated eval trên golden dataset** (`eval/run_eval.py`) trong CI/CD trước khi deploy (quality gate), kết hợp chạy định kỳ trên production (online eval / human feedback / theo dõi độ dài câu trả lời & tỉ lệ fallback) để phát hiện tụt chất lượng mà metrics hạ tầng (latency, 5xx) không thấy được.
 
 ### 4.3 Debug bằng trace
 
 Chọn 1 trace chậm nhất bạn tìm được:
 
-- `trace_id`: ...
-- Tổng thời gian: ... ms
-- Span chiếm nhiều thời gian nhất: ... (... ms, ...%)
+- `trace_id`: `cd16ca6caf164dbbbad41e74a91bc9ba`
+- Tổng thời gian: `1716.9` ms
+- Span chiếm nhiều thời gian nhất: `llm_call` (`1688.3` ms, `98.3%`)
 - Dòng log tương ứng (grep theo `trace_id`):
 
 ```json
-
+{"ts": "2026-11-26T08:22:08.662082+00:00", "level": "INFO", "service": "observable-agent", "instance": "43232f28748c", "event": "llm_call", "trace_id": "cd16ca6caf164dbbbad41e74a91bc9ba", "span_id": "10f7a218e01a0ce9", "request_id": "5a22bfa61e26", "model": "mock-llm-small", "agent_version": "v2", "input_tokens": 74, "output_tokens": 37, "cost_usd": 3.3e-05, "llm_ms": 1688.3}
+{"ts": "2026-11-26T08:22:08.662528+00:00", "level": "INFO", "service": "observable-agent", "instance": "43232f28748c", "event": "http_request", "trace_id": "cd16ca6caf164dbbbad41e74a91bc9ba", "span_id": "10f7a218e01a0ce9", "request_id": "5a22bfa61e26", "method": "POST", "route": "/ask", "status": 200, "ms": 1716.9}
 ```
+
+*(Trace lỗi tham khảo trong Jaeger: `trace_id` = `0b87d142cda0c13dd951223a1ef23277`, `status: 503`, `105.7 ms`.)*
 
 ---
 
@@ -113,21 +116,24 @@ Chọn 1 trace chậm nhất bạn tìm được:
 
 | Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
 |---|---|---|---|---|---|
-| 1 | | | | | |
-| 3 | | | | | |
+| 1 | 66.02 | 190 | 240 | 1700 | 71 / 7886 (0.90%) |
+| 3 | 66.18 | 190 | 230 | 1700 | 67 / 7903 (0.85%) |
 
 **Giải thích kết quả:** Scale có cải thiện p95 không? Nút thắt nằm ở đâu?
 
-...
+Scale từ 1 lên 3 instance chỉ cải thiện nhẹ `p95` (từ `240 ms` xuống `230 ms`) và RPS gần như giữ nguyên (~`66 req/s`). Nguyên nhân:
+1. Tải từ 100 Locust users bị giới hạn bởi `wait_time` giữa các request (~1–2s/user), nên tổng lưu lượng tối đa chỉ ~66 req/s — chưa làm bão hòa 1 instance chạy async I/O (`uvicorn`).
+2. Nút thắt chính của latency từng request nằm ở thời gian chờ upstream LLM (`MOCK_LATENCY_MS=120` + `MOCK_SLOW_RATE=0.03` gây tail latency `p99=1700 ms`), không phải CPU của FastAPI.
 
 ---
 
 ## 6. Kết luận
 
 - 3 điều bạn học được về benchmark & observability:
-  1. ...
-  2. ...
-  3. ...
+  1. **Average che giấu tail latency:** cần đặt SLO và alert theo `p95`/`p99` thay vì trung bình, và tách biệt rõ liveness (`/health`) với readiness (`/ready`).
+  2. **Observability cần 3 trụ cột đi cùng nhau:** Metrics (Prometheus + Grafana) cho biết *hệ thống đang có vấn đề*, Distributed Tracing (OpenTelemetry + Jaeger) chỉ ra *bước nào chậm/lỗi*, và Structured JSON Logs (`trace_id`) giúp truy ngược chi tiết từng request.
+  3. **Metrics hạ tầng không thay được Eval:** một model/prompt trả lời sai (`AGENT_VERSION=v1`) vẫn cho latency thấp và HTTP 200; cần golden dataset + quality gate trong CI để chặn regression.
 - Nếu đưa agent này lên production thật, bạn sẽ thêm metric / alert nào nữa?
 
-...
+  - Theo dõi **Redis connection / pool latency** và **rate-limit rejection rate (`429`) / budget exceeded (`402`)** theo tenant.
+  - Bổ sung **time-to-first-token (TTFT)** nếu dùng streaming, cùng **online quality eval / user thumbs-down rate** để phát hiện suy giảm chất lượng prompt/model theo thời gian thực.
